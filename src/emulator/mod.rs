@@ -2,6 +2,7 @@ pub mod aes;
 pub mod cpu;
 pub mod edition;
 pub mod etat;
+pub mod horloge;
 pub mod loader;
 pub mod reprises;
 pub mod mmu;
@@ -62,6 +63,7 @@ pub struct Machine {
     pub firmware_path: Option<String>,
     /// Cle de la puce, indispensable pour dechiffrer un dump chiffre.
     pub device_key: Option<u32>,
+    adresse_horloge: Option<usize>,
     pub last_report: Option<LoadReport>,
     pub last_stop: Option<StopReason>,
     /// Contexte fige au premier refus emis sur la liaison serie. C'est la seule
@@ -126,6 +128,7 @@ impl Machine {
             console: String::new(),
             firmware_path: None,
             device_key: None,
+            adresse_horloge: None,
             last_report: None,
             last_stop: None,
             empreinte: None,
@@ -156,7 +159,9 @@ impl Machine {
     pub fn ouvrir_sauvegarde(&mut self, chemin: std::path::PathBuf) -> Result<bool, String> {
         let existe = chemin.exists();
         if existe {
-            sauvegarde::Sauvegarde::lire(&chemin)?.appliquer(self);
+            let sauvegarde = sauvegarde::Sauvegarde::lire(&chemin)?;
+            self.bus.flash.revenir_a_la_reference();
+            sauvegarde.appliquer(self);
         } else {
             // Emplacement neuf : la flash doit repartir de l'image du dump.
             // Sans cela la partie neuve heritait de ce que la precedente avait
@@ -206,6 +211,23 @@ impl Machine {
         self.last_stop = None;
     }
 
+    pub fn reset_from_pin(&mut self) {
+        let mut periph = if self.edition == Edition::MyLab {
+            Peripherals::my_lab()
+        } else {
+            Peripherals::default()
+        };
+        periph.snsys = self.periph.snsys.clock_after_reset();
+        periph.fuses = std::mem::take(&mut self.periph.fuses);
+        self.periph = periph;
+
+        let bootable = FirmwareLoader::boot_from_spi_flash(&mut self.bus);
+        self.adresse_horloge = None;
+        self.voix.clear();
+        self.reset();
+        self.is_running = bootable;
+    }
+
     pub fn step(&mut self) -> StepResult {
         // Meme raison que dans run_frame : le drapeau est teste ici, l'appel
         // n'a lieu que le jour ou il y a vraiment un reveil a appliquer.
@@ -244,7 +266,10 @@ impl Machine {
         if !self.en_veille_profonde() {
             return false;
         }
+        self.periph.pmu.declencher_reveil_rtc();
+        let cycles = self.cpu.cycles;
         self.reset();
+        self.cpu.cycles = cycles;
         self.is_running = true;
         true
     }
@@ -432,6 +457,9 @@ impl Machine {
     /// affiche son message de pile a remplacer et s'eteint, quel que soit le
     /// reste du modele.
     pub fn remplacer_la_pile(&mut self) {
+        if self.edition == Edition::MyLab {
+            return;
+        }
         for page in Self::PAGES_SAUVEGARDE {
             let etat = self.bus.flash.read_u8(page + 4);
             if etat & Self::DRAPEAU_PILE_FAIBLE == 0 {
@@ -490,7 +518,10 @@ impl Machine {
 
     /// L'adresse du drapeau pour l'edition chargee.
     pub fn adresse_son_en_cours(&self) -> u32 {
-        Self::SON_EN_COURS + Self::decalage_son(self.edition)
+        match self.edition {
+            Edition::MyLab => 0x1801_1BB0,
+            edition => Self::SON_EN_COURS + Self::decalage_son(edition),
+        }
     }
     /// Tableau des voix du moteur audio, huit entrees de 0x34 octets.
     ///
@@ -676,6 +707,19 @@ impl Machine {
     pub const ENCODEUR_1: u32 = 0x20;
     pub const ENCODEUR_2: u32 = 0x21;
 
+    pub fn button_pin(&self, button: u32) -> u32 {
+        if self.edition == Edition::MyLab {
+            match button {
+                Self::BOUTON_A => 0x1f,
+                Self::BOUTON_B => 0x1e,
+                Self::BOUTON_C => 0x1d,
+                _ => button,
+            }
+        } else {
+            button
+        }
+    }
+
     /// Port correspondant a un identifiant de broche, s'il est modelise.
     fn port_de(&mut self, id: u32) -> Option<&mut crate::emulator::peripherals::GpioPort> {
         match id >> 4 {
@@ -697,9 +741,9 @@ impl Machine {
     /// materiel, qui remet le coeur a zero. C'est ce que reproduit `appuyer`.
     pub const VEILLE_PROFONDE: std::ops::Range<u32> = 0x0000_23D0..0x0000_2434;
 
-    /// Vrai quand le coeur est gare dans cette boucle.
+    /// L'etat materiel reste valable quand l'adresse de veille change d'edition.
     pub fn en_veille_profonde(&self) -> bool {
-        self.periph.pmu.deep_sleep_active || Self::VEILLE_PROFONDE.contains(&self.cpu.regs.pc)
+        self.periph.snsys.en_veille_profonde() || self.periph.pmu.deep_sleep_active
     }
 
     /// Reveille le coeur par une entree utilisateur et indique si un reveil a
@@ -767,6 +811,18 @@ impl Machine {
     pub fn load_firmware_file<P: AsRef<Path>>(&mut self, path: P) -> Result<LoadReport, String> {
         let p = path.as_ref();
         let report = FirmwareLoader::load_flash_dump(&mut self.bus, p, self.device_key)?;
+        self.adresse_horloge = None;
+        let flash = &self.bus.flash.data;
+        let edition = Edition::from_flash(&flash[..report.bytes.min(flash.len())], p);
+        if edition == Edition::MyLab {
+            self.periph = Peripherals::my_lab();
+        } else {
+            if self.edition == Edition::MyLab {
+                self.periph = Peripherals::default();
+            }
+            self.periph.display = DisplayController::default();
+        }
+        self.edition = edition;
 
         self.firmware_path = Some(p.to_string_lossy().to_string());
         // Le firmware peut relire la cle dans les fusibles, comme sur la puce.
@@ -780,16 +836,12 @@ impl Machine {
         // ni les memes ressources ni la meme disposition, leurs parties ne se
         // melangent pas.
         self.empreinte = Some(sauvegarde::empreinte(p, &self.bus.flash.reference));
-        self.edition = Edition::depuis_le_nom(p);
         self.sauvegarde_active = None;
         self.revision_ecrite = self.bus.flash.revision;
 
         // Le tableau des voix est propre a une edition : celui de la
         // precedente ne veut plus rien dire ici.
         self.voix.clear();
-        // Ne pas laisser l'image de l'edition precedente visible pendant le
-        // demarrage de la nouvelle.
-        self.periph.display = crate::emulator::peripherals::DisplayController::default();
         self.reset();
         self.is_running = report.bootable;
         // L'afficheur n'est plus recopie depuis la SRAM : il recoit les trames

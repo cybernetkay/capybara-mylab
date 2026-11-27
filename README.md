@@ -2,14 +2,15 @@
 
 <img src=".github/capybara.png" alt="Capybara" width="160">
 
-# Capybara
+# Capybara My Lab
 
-**A bare-metal emulator for the Sonix SNC73410, compatible with Tamagotchi Paradise firmware.**
+**An unofficial Capybara fork focused on emulating My Lab Tamagotchi.**
 
-https://infinition.github.io/capybara/
+Based on [infinition/capybara](https://github.com/infinition/capybara), modified
+on 2026-11-27 for My Lab Tamagotchi. Released under GPL-3.0-only.
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Release](https://img.shields.io/github/v/release/infinition/capybara?include_prereleases)](https://github.com/infinition/capybara/releases)
+[![Release](https://img.shields.io/github/v/release/cybernetkay/capybara-mylab?include_prereleases)](https://github.com/cybernetkay/capybara-mylab/releases)
 
 [English](#english) | [Français](#francais)
 
@@ -21,10 +22,20 @@ https://infinition.github.io/capybara/
 
 ## English
 
-Capybara runs the real factory firmware of a Tamagotchi Paradise on your
-computer. It is not a reimplementation of the game. It is an ARMv7-M core
-written from scratch in Rust, with the undocumented SNC73410 peripherals
-modelled from measurement.
+Capybara My Lab runs the My Lab Tamagotchi firmware using Capybara's Rust
+ARMv7-M core and Sonix SNC73410 hardware emulation. It recognizes the native
+My Lab dump and opens a 160 × 128 display with a compact shell, Z/X/C controls,
+mouse-wheel input, hardware reset, and `.tamasave` backup and restore. UART
+is available for linking a physical Tamagotchi Paradise.
+
+Load a dump from your own device, or launch it directly from a source checkout:
+
+```sh
+cargo run --release --locked -- --rom "/path/to/Tamagotchi_MyLab_Firmware.bin"
+```
+
+The following sections also describe features inherited from the Paradise
+emulator.
 
 The firmware boots, the egg hatches, the clock keeps running while the window is
 closed, the gauges fall, the console sleeps and wakes, and your save survives a
@@ -76,7 +87,7 @@ Without a dump, the application opens and asks for one.
 ### Getting started
 
 1. Download an executable from
-   [Releases](https://github.com/infinition/capybara/releases), or build one.
+   [Releases](https://github.com/cybernetkay/capybara-mylab/releases), or build one.
 2. Open Capybara and load your dump. It is copied into the data folder, so it
    stays available even if you move the original.
 3. Wait for the gauge if your dump is encrypted. Nothing to do: the search
@@ -86,6 +97,24 @@ Without a dump, the application opens and asks for one.
    like a real device switched back on.
 
 The built-in **Help** tab explains the rest in English and French.
+
+#### Apple Silicon
+
+Use the `macos-apple-silicon.zip` release to open Capybara from Finder, or
+build it natively with Rust and the Xcode Command Line Tools:
+
+```sh
+rustup target add aarch64-apple-darwin
+cargo run --release --locked --target aarch64-apple-darwin -- --rom "/path/to/MyLab.bin"
+```
+
+The same app provides the My Lab shell, Z/X/C and mouse-wheel controls,
+hardware reset, and `.tamasave` backup and restore. Choose the USB adapter's
+`/dev/cu.*` entry in **UART** for a physical connection at 460800 baud.
+If a CP2102 is missing from that list, check the
+[Silicon Labs macOS VCP driver](https://www.silabs.com/software-and-tools/usb-to-uart-bridge-vcp-drivers).
+The built-in virtual UART and Paramix Studio use the local pseudo-terminal
+without configuring a hardware baud rate on macOS.
 
 ### What it does
 
@@ -169,15 +198,51 @@ whatever the console's own silhouette is.
 which a real device receives items or plays with another one. The controller is
 modelled and a bidirectional host bridge is in place.
 
-> **For now the link needs an intermediary.** Two programs cannot open the same
-> COM port, and Capybara has no wire. You need a virtual serial port pairing
-> tool, such as Virtual Serial Port Driver or com0com. This is a temporary
-> requirement: a built-in transport that needs no driver at all is the next step.
+On Linux and macOS, **UART → Open Paramix Studio** opens an optional local
+Paramix page through Capybara's built-in UART bridge. Provide your own
+Capybara-adapted Paramix `index.html` and its accompanying `LICENSE` in the
+`paramix` subdirectory of the Capybara data folder. Source checkouts also
+accept the same files in `assets/paramix/`. With that page installed, put
+the emulated Paradise on its Download screen and click **Connect** in
+Paramix. Disconnecting the UART or quitting Capybara stops its local server.
 
-It creates two COM ports wired back to back: Capybara
-opens one end, the transfer tool opens the other. Both sides use 460800 baud, 8
-data bits, no parity, 1 stop bit, and the same port cannot be opened twice.
-Paired that way, a transfer tool talks to your console as if it were plugged in.
+For other tools, **UART → Create virtual port** creates the pair inside
+Capybara. Copy the displayed `/dev/pts/...` or `/dev/ttys...` path into the
+external serial tool. No pairing driver or `socat` process is needed. Browser
+tools using Web Serial need their local UART bridge configured with this path;
+the browser's serial chooser does not list PTYs. On Windows, use a virtual COM
+pair such as com0com. The guest UART uses 460800 baud, 8 data bits, no parity
+and 1 stop bit. On macOS, leave the hardware speed unset when opening a PTY.
+Keep the emulated firmware running in its connection screen.
+
+To connect a real Paradise, select the physical USB-UART adapter instead. The
+emulated UART then talks to that device as its peer. DTR and RTS are disabled
+when opening the adapter. With a WROOM/CP2102 used as a direct adapter, keep
+EN connected to GND, wire board TX0/GPIO1 to Paradise TX, RX0/GPIO3 to Paradise
+RX, and connect GND; leave the power pins disconnected.
+
+The UART debugger sends ASCII with optional CRLF or raw hexadecimal bytes to
+the peer, or injects them into emulated RX without a connection. Its bounded
+trace records direction, relative time, byte count and ASCII/hex previews,
+and recognises fragmented ECHO, PKT, ACK, NAK, ENQ and CAN control lines.
+Full binary captures remain in the data folder under `liaison` while the UART
+tab is visible. The preview keeps 256 entries and 128 bytes per entry; it
+does not decrypt payloads. Disconnect joins the I/O workers and releases the
+virtual port even when the external tool stops reading.
+
+Open the UART debugger directly:
+
+```sh
+./capybara --uart-virtual
+./capybara --uart-port /dev/ttyUSB0
+```
+
+The first command prints the new PTY path; the second opens a physical
+adapter. Manual peer commands and captures work without loading a ROM. A ROM
+and running guest firmware are needed for the emulated Paradise to respond.
+Choose **Send to peer** for manual commands to the physical device, or
+**Inject emulated RX** to feed the guest UART. The monitor keeps updating when
+emulation is paused.
 
 <div align="center">
 <img src="assets/screenshots/uart-connecting.png" alt="The console connecting over the serial link" width="300">
@@ -263,11 +328,10 @@ If this work is useful to you:
 
 ### Legal
 
-Capybara is an independent work of reverse engineering for interoperability. It
-is not affiliated with, endorsed by, or connected to Bandai. Tamagotchi and
-Tamagotchi Paradise are trademarks of Bandai. No firmware, no ROM, no key and no
-graphic or sound asset from the console is contained in this repository or in
-the published executables. Everything it needs is read from a device you own.
+Capybara My Lab is an independent emulator for interoperability. It is not
+affiliated with or endorsed by Bandai. Tamagotchi names identify compatible
+devices. The fork supplies emulator source code and requires a lawfully
+obtained firmware dump from your own device.
 
 Distributed under the GNU General Public License v3.0. See [LICENSE](LICENSE).
 
@@ -335,7 +399,7 @@ Sans dump, l'application s'ouvre et vous en demande un.
 ### Premiers pas
 
 1. Prenez un executable dans les
-   [releases](https://github.com/infinition/capybara/releases), ou compilez le.
+   [releases](https://github.com/cybernetkay/capybara-mylab/releases), ou compilez le.
 2. Ouvrez Capybara et chargez votre dump. Il est recopie dans le dossier de
    donnees : il reste trouvable meme si vous deplacez l'original.
 3. Laissez la jauge finir si votre dump est chiffre. Rien a faire : la
@@ -530,11 +594,9 @@ Si ce travail vous est utile :
 
 ### Mentions legales
 
-Capybara est un travail independant de retro-ingenierie a des fins
-d'interoperabilite. Il n'est ni affilie, ni approuve, ni lie a Bandai.
-Tamagotchi et Tamagotchi Paradise sont des marques de Bandai. Aucun firmware,
-aucune ROM, aucune cle et aucun element graphique ou sonore de la console n'est
-contenu dans ce depot ni dans les executables publies. Tout ce dont il a besoin
-se lit sur un appareil dont vous etes proprietaire.
+Capybara My Lab est un fork indépendant de Capybara pour l'émulation du
+My Lab Tamagotchi. Il n'est ni affilié à Bandai ni approuvé par Bandai. Les
+noms Tamagotchi identifient les appareils compatibles. Le fork fournit le
+code de l'émulateur et nécessite un dump obtenu légalement depuis votre console.
 
 Distribue sous licence GNU General Public License v3.0. Voir [LICENSE](LICENSE).

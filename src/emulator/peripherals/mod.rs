@@ -1,5 +1,6 @@
 pub mod adc;
 pub mod crc;
+pub mod crypto;
 pub mod display;
 pub mod flashctl;
 pub mod fuses;
@@ -49,6 +50,8 @@ pub struct Peripherals {
     pub adc: [SarAdc; 2],
     pub flashctl: FlashController,
     pub crc: ChecksumUnit,
+    #[serde(default)]
+    pub aes: crypto::AesController,
     pub adc_pile: AdcPile,
     #[serde(default)]
     pub tic: TicSysteme,
@@ -78,6 +81,7 @@ impl Default for Peripherals {
             adc: Default::default(),
             flashctl: FlashController::default(),
             crc: ChecksumUnit::default(),
+            aes: crypto::AesController::default(),
             adc_pile: AdcPile::default(),
             tic: TicSysteme::default(),
             dma: DmaController::default(),
@@ -88,5 +92,16 @@ impl Default for Peripherals {
             pmu: PmuController::default(),
             usb: UsbController::default(),
         }
+    }
+}
+
+impl Peripherals {
+    pub(super) fn my_lab() -> Self {
+        let mut periph = Self {
+            display: DisplayController::my_lab(),
+            ..Self::default()
+        };
+        periph.port1.periodique = Some((12, gpio_port::TE_DEMI_PERIODE));
+        periph
     }
 }

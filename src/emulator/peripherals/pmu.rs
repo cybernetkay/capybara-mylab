@@ -78,12 +78,14 @@ impl PmuController {
     /// Signale un reveil provoque par une broche utilisateur (bouton, molette).
     pub fn declencher_reveil_broche(&mut self) {
         self.status |= Self::FLAG_WAKEUP_PIN | Self::FLAG_WAKEUP_INT;
+        self.ctrl &= !3;
         self.deep_sleep_active = false;
     }
 
     /// Signale un reveil provoque par l'alarme RTC du calendrier.
     pub fn declencher_reveil_rtc(&mut self) {
         self.status |= Self::FLAG_RTC | Self::FLAG_WAKEUP_INT;
+        self.ctrl &= !3;
         self.deep_sleep_active = false;
     }
 }

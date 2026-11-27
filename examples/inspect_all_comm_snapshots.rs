@@ -13,7 +13,6 @@ fn lire16(m: &Machine, adr: u32) -> u16 {
 
 fn test_snap(path_rom: &str, snap: &str) {
     let mut m = Machine::new();
-    m.device_key = Some(0x5AAF34FB);
     m.load_firmware_file(path_rom).unwrap();
 
     let etat = match Instantane::lire(std::path::Path::new(snap)) {

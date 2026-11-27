@@ -65,7 +65,7 @@ impl Default for Commandes {
 /// etroit en haut qu'en bas. Le facteur de largeur suit le cosinus de l'angle,
 /// ce qui resserre le sommet et elargit la base sans casser la convexite, dont
 /// depend le remplissage d'egui.
-fn contour_oeuf(centre: Pos2, largeur: f32, hauteur: f32, cotes: usize) -> Vec<Pos2> {
+pub(crate) fn contour_oeuf(centre: Pos2, largeur: f32, hauteur: f32, cotes: usize) -> Vec<Pos2> {
     (0..cotes)
         .map(|i| {
             let t = i as f32 / cotes as f32 * std::f32::consts::TAU;

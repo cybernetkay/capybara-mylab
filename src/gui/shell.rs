@@ -125,7 +125,7 @@ impl ShellColor {
             Edition::Sky => ShellColor::PurpleSky,
             Edition::JadeForest => ShellColor::JadeForest,
             Edition::Earth => ShellColor::JadeForest,
-            Edition::Inconnue => ShellColor::BlueWater,
+            Edition::MyLab | Edition::Inconnue => ShellColor::BlueWater,
         }
     }
 }

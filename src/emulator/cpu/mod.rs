@@ -47,7 +47,9 @@ impl Cpu {
     }
 
     pub fn reset(&mut self, bus: &mut MemoryBus, periph: &mut Peripherals) {
+        periph.snsys.quitter_veille();
         self.regs = Registers::default();
+        self.nvic = Nvic::default();
         self.cycles = 0;
         self.is_halted = false;
         self.cycles_en_attente = 0;
@@ -62,6 +64,15 @@ impl Cpu {
     }
 
     pub fn step(&mut self, bus: &mut MemoryBus, periph: &mut Peripherals) -> StepResult {
+        if self.nvic.reset_requested {
+            // The download firmware replaces PRAM before SYSRESETREQ. Boot the
+            // new vectors without reloading flash or rewinding host timing.
+            let cycles = self.cycles;
+            self.reset(bus, periph);
+            self.cycles = cycles + 1;
+            periph.uart.reinitialiser();
+            return StepResult::Ok(1);
+        }
         if self.is_halted {
             return StepResult::Halt;
         }

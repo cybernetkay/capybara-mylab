@@ -96,6 +96,7 @@ pub mod periph {
     /// Controleur de la flash SPI NOR externe et son DMA.
     pub const FLASH_CTL: u32 = 0x4002_2000;
     pub const IDMA1: u32 = 0x4002_5000;
+    pub const AES: u32 = 0x4002_9000;
     pub const IDMA0: u32 = 0x4002_B000;
     /// Controleur de la fenetre XIP cachee.
     pub const XIP_CTRL: u32 = 0x4002_F000;
@@ -131,6 +132,7 @@ pub mod periph {
             SPI1 => "SPI1",
             FLASH_CTL => "FLASH_CTL",
             IDMA1 => "IDMA1",
+            AES => "AES",
             IDMA0 => "IDMA0",
             XIP_CTRL => "XIP_CTRL",
             GPIO1 => "GPIO1",
@@ -707,6 +709,26 @@ impl MemoryBus {
         }
     }
 
+    fn encrypt_aes_blocks(&mut self, p: &mut Peripherals) {
+        let Some(cipher) = p.aes.ecb_cipher() else {
+            return;
+        };
+        let nvic = Nvic::default();
+        for offset in (0..p.aes.blocks()).map(|block| block * 16) {
+            let source = p.aes.source.wrapping_add(offset);
+            let destination = p.aes.destination.wrapping_add(offset);
+            // The peripheral exposes the least significant byte at the lowest address.
+            let mut block = [0; 16];
+            for (index, byte) in block.iter_mut().rev().enumerate() {
+                *byte = self.read_u8(source.wrapping_add(index as u32), p, &nvic);
+            }
+            let encrypted = cipher.encrypt_block(&block);
+            for (index, &byte) in encrypted.iter().rev().enumerate() {
+                self.ecrire_octet_brut(destination.wrapping_add(index as u32), byte, p, &nvic);
+            }
+        }
+    }
+
     /// Realise la somme de controle demandee par l'accelerateur.
     ///
     /// Comme pour le DMA de la flash, le peripherique ne voit pas la memoire :
@@ -746,6 +768,7 @@ impl MemoryBus {
         let off = addr & 0xFFF;
         match page {
             periph::CHECKSUM => p.crc.read_reg(off),
+            periph::AES => p.aes.read_reg(off),
             // 0x4000E000 et 0x40007000 restent hors modele, et 0x4000A000
             // (UART0) aussi. La premiere porte l'interface serie de la dalle :
             // la modeliser en SPI ordinaire intercepte les registres que le
@@ -799,9 +822,25 @@ impl MemoryBus {
         let page = addr & !0xFFF;
         let off = addr & 0xFFF;
         match page {
+            periph::AES => {
+                if p.aes.write_reg(off, val) {
+                    self.encrypt_aes_blocks(p);
+                }
+            }
             periph::CHECKSUM => {
                 if let Some(c) = p.crc.write_reg(off, val) {
                     self.executer_calcul(c, p);
+                }
+            }
+            periph::SPI0 if off == 0x1C => {
+                let selected = if p.display.is_my_lab_panel() {
+                    p.port0.sorties & (1 << 8) == 0
+                } else {
+                    p.port1.sorties & (1 << 5) == 0
+                };
+                if selected && p.port0.sorties & (1 << 4) != 0 {
+                    p.display
+                        .write_panel_byte(p.port0.sorties & (1 << 5) != 0, val as u8);
                 }
             }
             periph::SAR_ADC0 if crate::emulator::peripherals::SarAdc::handles(off) => {

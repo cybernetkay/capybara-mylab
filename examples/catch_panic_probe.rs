@@ -16,10 +16,8 @@ fn forcer_scene(m: &mut Machine, scene: u16) {
 
 fn main() {
     let path = "C:\\Users\\infinition\\Downloads\\Tamagotchi_Paradise_Water_MX25L12835F.bin";
-    let key = 0x5AAF34FB;
 
     let mut m = Machine::new();
-    m.device_key = Some(key);
     m.load_firmware_file(path).unwrap();
     m.remplacer_la_pile();
 

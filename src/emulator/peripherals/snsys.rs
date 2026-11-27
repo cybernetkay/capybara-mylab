@@ -36,9 +36,29 @@ pub struct SnSysRegisters {
 }
 
 impl SnSysRegisters {
+    pub const CONTROLE_VEILLE: u32 = 0x300;
+
+    pub fn en_veille_profonde(&self) -> bool {
+        self.read_reg(Self::CONTROLE_VEILLE) & 1 != 0
+    }
+
+    pub fn quitter_veille(&mut self) {
+        if let Some(control) = self.regs.get_mut(&Self::CONTROLE_VEILLE) {
+            *control &= !1;
+        }
+    }
+
     /// Compteur de secondes de la console, lu par la couche date du firmware en
     /// `0x00003754`, qui n'est qu'un `ldr r0, [0x45000304]`.
     pub const COMPTEUR_SECONDES: u32 = 0x304;
+
+    pub(in crate::emulator) fn clock_after_reset(&self) -> Self {
+        Self {
+            secondes: self.secondes,
+            reste: self.reste,
+            ..Self::default()
+        }
+    }
 
     pub fn read_reg(&self, offset: u32) -> u32 {
         match offset {

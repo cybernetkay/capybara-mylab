@@ -1,6 +1,7 @@
 use egui::{Color32, RichText, ScrollArea, Ui};
 
 use crate::emulator::peripherals::UartController;
+use crate::hw_bridge::uart_monitor::{decode_input, Direction};
 use crate::hw_bridge::UartBridge;
 use crate::i18n::I18n;
 
@@ -22,7 +23,7 @@ impl ConsolePanel {
                     !bridge.is_connected,
                     egui::TextEdit::singleline(&mut bridge.port_name)
                         .desired_width(90.0)
-                        .hint_text("COM5"),
+                        .hint_text("/dev/ttyUSB0 / COM5"),
                 );
 
                 if !bridge.available_ports.is_empty() && !bridge.is_connected {
@@ -44,6 +45,14 @@ impl ConsolePanel {
                     bridge.refresh_ports();
                 }
 
+                #[cfg(unix)]
+                if ui.add_enabled(!bridge.is_connected, egui::Button::new(
+                    i18n.choisir("Creer un port virtuel", "Create virtual port"))).clicked()
+                {
+                    uart.vider_la_ligne();
+                    let _ = bridge.connect("pty://");
+                }
+
                 if bridge.is_connected {
                     if ui.button(i18n.choisir("Deconnecter", "Disconnect")).clicked() {
                         bridge.disconnect();
@@ -59,6 +68,32 @@ impl ConsolePanel {
                     let _ = bridge.connect(&port);
                 }
             });
+
+            if let Some(path) = bridge.virtual_port() {
+                ui.horizontal(|ui| {
+                    ui.monospace(format!("{}: {path}", i18n.choisir("Port pour l'outil externe", "External tool port")));
+                    if ui.button(i18n.choisir("Copier", "Copy")).clicked() {
+                        ui.output_mut(|output| output.copied_text = path.to_owned());
+                    }
+                });
+            }
+
+            #[cfg(unix)]
+            if ui.add_enabled(!bridge.is_connected || bridge.virtual_port().is_some(),
+                egui::Button::new(i18n.choisir("Ouvrir Paramix Studio", "Open Paramix Studio"))).clicked()
+            {
+                let result = (|| {
+                    if bridge.virtual_port().is_none() {
+                        uart.vider_la_ligne();
+                        bridge.connect("pty://")?;
+                    }
+                    bridge.paramix_url()
+                })();
+                match result {
+                    Ok(url) => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
+                    Err(error) => bridge.last_error = Some(error),
+                }
+            }
 
             let (etat, couleur) = if bridge.is_connected {
                 (i18n.choisir("Connecte, 460800 bauds, 8N1", "Connected, 460800 baud, 8N1"), Color32::from_rgb(120, 220, 140))
@@ -207,13 +242,111 @@ impl ConsolePanel {
             ui.label(
                 RichText::new(
                     i18n.choisir(
-                        "Utiliser une paire de ports serie virtuels : ce programme ouvre un cote, l'outil de transfert ouvre l'autre.",
-                        "Use a pair of virtual serial ports: this program opens one side and the transfer tool opens the other.",
+                        "Port physique : relier le boitier reel. Port virtuel : ouvrir le chemin affiche dans l'outil externe, puis lancer la scene de connexion du firmware emule.",
+                        "Physical port: connect the real device. Virtual port: open the displayed path in the external tool, then run the emulated firmware's connection screen.",
                     ),
                 )
                 .small()
                 .color(Color32::GRAY),
             );
+        });
+
+        ui.separator();
+
+        ui.group(|ui| {
+            ui.label(RichText::new(i18n.choisir("Debogage UART", "UART debugger")).strong());
+            ui.monospace(format!(
+                "CTRL={:02x} LCR={:02x} IER={:02x} LSR={:04x} DLL={:02x} DLM={:02x}",
+                uart.ctrl,
+                uart.lcr,
+                uart.ier,
+                uart.lsr(),
+                uart.dll,
+                uart.dlm
+            ));
+            ui.monospace(format!(
+                "FIFO TX: {}  RX: {}   RX pending: {}",
+                uart.tx_fifo.len(),
+                uart.rx_fifo.len(),
+                uart.rx_in.len()
+            ));
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(
+                    &mut bridge.send_to_peer,
+                    false,
+                    i18n.choisir("Injecter RX emule", "Inject emulated RX"),
+                );
+                ui.add_enabled_ui(bridge.is_connected, |ui| {
+                    ui.selectable_value(
+                        &mut bridge.send_to_peer,
+                        true,
+                        i18n.choisir("Envoyer au pair", "Send to peer"),
+                    );
+                });
+                ui.checkbox(&mut bridge.input_hex, "Hex");
+                if !bridge.input_hex {
+                    ui.checkbox(&mut bridge.append_crlf, "CRLF");
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut bridge.input_text).desired_width(280.0));
+                if ui.button(i18n.choisir("Envoyer", "Send")).clicked() {
+                    let result =
+                        decode_input(&bridge.input_text, bridge.input_hex, bridge.append_crlf)
+                            .and_then(|bytes| {
+                                bridge.send_debug_bytes(uart, &bytes, bridge.send_to_peer)
+                            });
+                    bridge.last_error = result.err();
+                }
+            });
+            if let Some((direction, command)) = &bridge.monitor.last_control {
+                ui.monospace(format!("{direction:?}: {command}"));
+            }
+            ui.horizontal(|ui| {
+                if ui
+                    .button(i18n.choisir("Effacer la trace", "Clear trace"))
+                    .clicked()
+                {
+                    bridge.monitor.clear();
+                }
+                if ui
+                    .button(i18n.choisir("Copier la trace", "Copy trace"))
+                    .clicked()
+                {
+                    ui.output_mut(|output| output.copied_text = bridge.monitor.as_text());
+                }
+                ui.small(i18n.choisir(
+                    "RX: vers l'emulateur / TX: vers le pair",
+                    "RX: to emulator / TX: to peer",
+                ));
+            });
+            ScrollArea::both()
+                .id_salt("uart_traffic")
+                .max_height(200.0)
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    for entry in &bridge.monitor.entries {
+                        let color = if entry.direction == Direction::Rx {
+                            Color32::from_rgb(150, 190, 230)
+                        } else {
+                            Color32::from_rgb(150, 230, 190)
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "{:10.3} ms {:?} {:5} B  {} | {}{}",
+                                entry.elapsed.as_secs_f64() * 1000.0,
+                                entry.direction,
+                                entry.length,
+                                entry.hex,
+                                entry.text,
+                                if entry.length > 128 { " ..." } else { "" }
+                            ))
+                            .small()
+                            .monospace()
+                            .color(color),
+                        );
+                    }
+                });
         });
 
         ui.separator();

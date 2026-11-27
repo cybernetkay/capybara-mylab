@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use super::mmu::MemoryBus;
-use super::sonix::{SonixImage, XIP_CACHED, XIP_UNCACHED};
+use super::sonix::{LoadTable, SonixImage, XIP_CACHED, XIP_UNCACHED};
 
 /// Nature de l'image reconnue dans le fichier charge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,19 +100,36 @@ impl FirmwareLoader {
 
         // Le bootrom recopie le code utilisateur en PRAM, mappee a 0, puis saute
         // sur le vecteur de reset qui s'y trouve.
-        let src = table.user_code.flash_offset();
-        let end = (src + table.user_code.len as usize).min(image.flash.len());
-        if src >= end {
+        let code = sonix_boot_code(&image.flash, &table);
+        if code.is_empty() {
             return Ok(report);
         }
-        bus.pram.load(&image.flash[src..end]);
+        bus.pram.load(code);
         install_boot_info(bus, &table);
 
         report.entry_sp = bus.pram.read_u32(0);
         report.entry_pc = bus.pram.read_u32(4);
-        report.bootable = report.entry_pc & 1 == 1;
+        report.bootable = valid_sonix_vectors(report.entry_sp, report.entry_pc, code.len());
 
         Ok(report)
+    }
+
+    pub(super) fn boot_from_spi_flash(bus: &mut MemoryBus) -> bool {
+        bus.pram.clear();
+        bus.sram.data.fill(0);
+        bus.sram.mailbox.fill(0);
+        bus.boot_rom.is_hidden = false;
+
+        // The SPI flash is already decoded. Reproduce the Boot ROM copy into
+        // PRAM, where the running firmware may have installed its own vectors.
+        let Some(table) = LoadTable::parse(&bus.flash.data, 0) else {
+            return false;
+        };
+        let code = sonix_boot_code(&bus.flash.data, &table);
+        let len = code.len();
+        bus.pram.load(code);
+        install_boot_info(bus, &table);
+        valid_sonix_vectors(bus.pram.read_u32(0), bus.pram.read_u32(4), len)
     }
 
     /// Charge un binaire ARM brut, sans load table Sonix.
@@ -188,7 +205,22 @@ pub fn xip_region_base(table: &crate::emulator::sonix::LoadTable) -> u32 {
     }
 }
 
-fn install_boot_info(bus: &mut MemoryBus, table: &crate::emulator::sonix::LoadTable) {
+fn sonix_boot_code<'a>(flash: &'a [u8], table: &LoadTable) -> &'a [u8] {
+    let start = table.user_code.flash_offset().min(flash.len());
+    let len = (table.user_code.len as usize).min(flash.len() - start);
+    &flash[start..start + len]
+}
+
+fn valid_sonix_vectors(sp: u32, pc: u32, code_len: usize) -> bool {
+    let stack_in_ram = (0x1800_0000..=0x1804_0000).contains(&sp)
+        || (0x2000_0000..=0x2004_0000).contains(&sp);
+    stack_in_ram
+        && sp & 3 == 0
+        && pc & 1 == 1
+        && (8..code_len.min(super::mmu::PRAM_SIZE) as u32).contains(&(pc & !1))
+}
+
+fn install_boot_info(bus: &mut MemoryBus, table: &LoadTable) {
     let mb = &mut bus.sram.mailbox;
     let ptr_off = (BOOT_INFO_BLOCK & 0xFFF) as usize;
     if mb.len() < BOOT_INFO_PTR + 4 || mb.len() < ptr_off + BOOT_INFO_XIP_BASE + 4 {

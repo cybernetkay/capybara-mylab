@@ -1,12 +1,5 @@
-//! Les cinq editions du Tamagotchi Paradise.
-//!
-//! Elles partagent le meme SoC, la meme cle de dechiffrement et le meme
-//! firmware de base ; ce qui change est le jeu de ressources et la couleur de
-//! la coque. Rien dans l'image ne les nomme : la table de biomes en `0x978E8`
-//! contient LAND, WATER et SKY dans les cinq dumps, ce n'est donc pas un
-//! marqueur. On reconnait donc l'edition au nom du fichier, ce que les dumps
-//! publies respectent tous, et l'interface laisse choisir a la main quand le
-//! nom ne dit rien.
+//! Les variantes Paradise partagent la table de biomes et sont reconnues
+//! par leur nom de fichier. My Lab a un chargeur et un ecran propres.
 
 use std::path::Path;
 
@@ -17,12 +10,25 @@ pub enum Edition {
     Sky,
     Land,
     JadeForest,
+    MyLab,
     /// Nom de fichier muet, ou dump d'une autre provenance.
     #[default]
     Inconnue,
 }
 
 impl Edition {
+    pub fn from_flash(flash: &[u8], path: &Path) -> Self {
+        const MARKER: &[u8] = b"PSID_OW01_MYLAB\0";
+        let native_lab = flash.get(0x10_0000..).is_some_and(|main| {
+            main.starts_with(b"SN_FWIN\0") && main.windows(MARKER.len()).any(|bytes| bytes == MARKER)
+        });
+        if native_lab {
+            Edition::MyLab
+        } else {
+            Self::depuis_le_nom(path)
+        }
+    }
+
     /// Reconnait l'edition au nom du fichier, sans tenir compte de la casse.
     ///
     /// L'ordre compte : « jade forest » doit etre teste avant « land », sinon
@@ -54,6 +60,7 @@ impl Edition {
             Edition::Sky => "Sky",
             Edition::Land => "Land",
             Edition::JadeForest => "Jade Forest",
+            Edition::MyLab => "My Lab",
             Edition::Inconnue => "edition inconnue",
         }
     }

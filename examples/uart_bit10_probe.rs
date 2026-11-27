@@ -23,9 +23,8 @@ fn forcer_scene(m: &mut Machine, scene: u16) {
     m.bus.sram.data[eo] &= !0x07;
 }
 
-fn tester_combinaison(path: &str, key: u32, force_val: u32) {
+fn tester_combinaison(path: &str, force_val: u32) {
     let mut m = Machine::new();
-    m.device_key = Some(key);
     m.load_firmware_file(path).unwrap();
     m.remplacer_la_pile();
 
@@ -131,7 +130,6 @@ fn main() {
     let path = a.next().unwrap_or_else(|| {
         "C:\\Users\\infinition\\Downloads\\Tamagotchi_Paradise_Water_MX25L12835F.bin".to_string()
     });
-    let key = 0x5AAF34FB;
 
     // Combinaisons a tester :
     // 1. 0x000 : Aucun bit (bit 6 = 0, bit 10 = 0)
@@ -142,6 +140,6 @@ fn main() {
     // 6. 0x460 : bit 5, bit 6 et bit 10
 
     for &val in &[0x000, 0x040, 0x400, 0x440, 0x060, 0x460] {
-        tester_combinaison(&path, key, val);
+        tester_combinaison(&path, val);
     }
 }

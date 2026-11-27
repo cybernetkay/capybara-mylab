@@ -12,12 +12,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Page du projet, celle qu'ouvre le lien.
-pub const DEPOT: &str = "https://github.com/infinition/capybara";
+pub const DEPOT: &str = env!("CARGO_PKG_REPOSITORY");
 /// Page de soutien.
 pub const SOUTIEN: &str = "https://buymeacoffee.com/infinition";
 /// Derniere publication, au format que rend l'interface du depot.
 const DERNIERE_PUBLICATION: &str =
-    "https://api.github.com/repos/infinition/capybara/releases/latest";
+    "https://api.github.com/repos/cybernetkay/capybara-mylab/releases/latest";
 /// Au dela, on renonce plutot que de laisser le fil pendre.
 const DELAI: Duration = Duration::from_secs(10);
 

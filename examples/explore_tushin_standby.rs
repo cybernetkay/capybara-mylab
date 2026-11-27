@@ -15,10 +15,8 @@ fn lire16(m: &Machine, adr: u32) -> u16 {
 fn main() {
     let snap_path = "C:\\Users\\infinition\\AppData\\Roaming\\TamagotchiParadise\\data\\sauvegardes\\Tamagotchi_Paradise_Jade_Forest-786fc58c\\reprises\\jadee\\20260829-182309.tamastate";
     let path = "C:\\Users\\infinition\\Downloads\\Tamagotchi_Paradise_Jade_Forest.BIN";
-    let key = 0x5AAF34FB;
 
     let mut m = Machine::new();
-    m.device_key = Some(key);
     m.load_firmware_file(path).unwrap();
 
     let etat = Instantane::lire(std::path::Path::new(snap_path)).expect("lecture instantane");

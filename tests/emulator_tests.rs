@@ -1717,6 +1717,35 @@ fn creer_un_emplacement_conserve_l_etat_courant() {
 }
 
 #[test]
+fn restoring_backup_discards_pages_from_previous_slot() {
+    use capybara::emulator::sauvegarde::Sauvegarde;
+
+    let mut machine = Machine::new();
+    machine.bus.flash.figer_reference();
+    machine.bus.flash.write_u8(0x1000, 0x5a);
+    let backup = Sauvegarde::depuis(&machine);
+    let identifier = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "capybara-backup-{}-{identifier}.tamasave",
+        std::process::id()
+    ));
+    backup.ecrire(&path).unwrap();
+    machine.bus.flash.write_u8(0x1000, 0x11);
+    machine.bus.flash.write_u8(0x2000, 0x22);
+
+    assert!(machine.ouvrir_sauvegarde(path.clone()).unwrap());
+    std::fs::remove_file(path).unwrap();
+
+    assert_eq!(machine.bus.flash.read_u8(0x1000), 0x5a);
+    assert_eq!(machine.bus.flash.read_u8(0x2000), 0xff);
+    assert_eq!(machine.bus.flash.pages_salies.len(), 1);
+    assert!(!machine.sauvegarde_a_ecrire());
+}
+
+#[test]
 fn une_broche_reveille_toute_veille_signalee_par_le_pmu() {
     let mut machine = Machine::new();
     machine.cpu.regs.pc = 0x0055_5554;

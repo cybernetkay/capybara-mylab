@@ -72,6 +72,7 @@ impl Machine {
     /// l'instantane reviennent a l'image de reference : sans cela une
     /// sauvegarde faite apres l'instantane survivrait a la restauration.
     pub fn restaurer(&mut self, etat: &Instantane) {
+        self.adresse_horloge = None;
         // La memoire vive change entierement : les adresses de voix relevees
         // avant ne designent plus rien de sur.
         self.voix.clear();

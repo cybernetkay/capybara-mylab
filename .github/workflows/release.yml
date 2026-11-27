@@ -20,7 +20,7 @@ jobs:
       - name: Aucune donnee de console suivie par git
         run: |
           set -e
-          if git ls-files | grep -iE '\.bin$|\.tamastate$|\.tamasave$|cle-device'; then
+          if git ls-files | grep -iE '\.(bin|rom|key|sav|tamastate|tamasave)$|(^|/)(cle-device|echange\.)|^assets/paramix/'; then
             echo "Fichier interdit suivi par git, publication annulee"
             exit 1
           fi
@@ -42,7 +42,7 @@ jobs:
           # chez GitHub et la file ne se vidait plus : le travail restait en
           # attente d'un runner pendant que les trois autres avaient fini. Un
           # Mac Intel compile depuis la source.
-          - os: macos-14
+          - os: macos-15
             cible: aarch64-apple-darwin
             nom: macos-apple-silicon
     runs-on: ${{ matrix.os }}
@@ -71,6 +71,10 @@ jobs:
 
       - name: Compiler
         run: cargo build --release --locked --target ${{ matrix.cible }}
+
+      - name: Tests macOS Apple Silicon
+        if: runner.os == 'macOS'
+        run: cargo test --quiet --locked --target ${{ matrix.cible }} --lib --tests
 
       - name: Paquet Windows
         if: runner.os == 'Windows'
@@ -115,13 +119,20 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          set -e
-          # Un bundle .app monte a la main. Il n'est pas signe : voir la note
-          # de la release pour le contournement de Gatekeeper.
+          set -euo pipefail
+          BINARY="target/${{ matrix.cible }}/release/capybara"
+          lipo -verify_arch arm64 "$BINARY"
+          MIN_MACOS=$(rustc --target "${{ matrix.cible }}" --print deployment-target | cut -d= -f2)
           APP="Capybara.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-          cp "target/${{ matrix.cible }}/release/capybara" "$APP/Contents/MacOS/"
-          cp assets/icone.png "$APP/Contents/Resources/capybara.png"
+          cp "$BINARY" "$APP/Contents/MacOS/capybara"
+          mkdir -p Capybara.iconset
+          for SIZE in 16 32 128 256 512; do
+            sips -z "$SIZE" "$SIZE" assets/icone.png --out "Capybara.iconset/icon_${SIZE}x${SIZE}.png" >/dev/null
+            DOUBLE=$((SIZE * 2))
+            sips -z "$DOUBLE" "$DOUBLE" assets/icone.png --out "Capybara.iconset/icon_${SIZE}x${SIZE}@2x.png" >/dev/null
+          done
+          iconutil -c icns Capybara.iconset -o "$APP/Contents/Resources/capybara.icns"
           cat > "$APP/Contents/Info.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -130,14 +141,18 @@ jobs:
             <key>CFBundleDisplayName</key><string>Capybara</string>
             <key>CFBundleIdentifier</key><string>io.github.infinition.capybara</string>
             <key>CFBundleExecutable</key><string>capybara</string>
+            <key>CFBundleIconFile</key><string>capybara.icns</string>
             <key>CFBundleVersion</key><string>${GITHUB_REF_NAME#v}</string>
             <key>CFBundleShortVersionString</key><string>${GITHUB_REF_NAME#v}</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>LSUIElement</key><false/>
-            <key>LSMinimumSystemVersion</key><string>10.15</string>
+            <key>LSMinimumSystemVersion</key><string>$MIN_MACOS</string>
             <key>NSHighResolutionCapable</key><true/>
           </dict></plist>
           PLIST
+          plutil -lint "$APP/Contents/Info.plist"
+          codesign --force --sign - "$APP"
+          codesign --verify --strict "$APP"
           mkdir -p paquet
           cp -R "$APP" paquet/
           cp README.md LICENSE index.html paquet/
@@ -194,14 +209,8 @@ jobs:
           | Autres Linux | `linux-x64.AppImage`, a rendre executable |
           | macOS | `macos-apple-silicon.zip`, Apple Silicon |
 
-          Sur macOS le bundle n'est pas signe. Gatekeeper annonce alors que
-          l'application est endommagee, ce qui est faux : c'est le message
-          qu'Apple affiche pour tout binaire telecharge sans signature. Levez la
-          quarantaine une fois :
-
-          ```
-          xattr -cr /Applications/Capybara.app
-          ```
+          Sur macOS, le bundle Apple Silicon porte une signature ad hoc.
+          La compilation locale est décrite dans le README.
 
           ## Ce qu'il vous faut
 

@@ -6,11 +6,13 @@ use egui::{CentralPanel, Context, Key, SidePanel, TopBottomPanel};
 // qui compte, celui que la console compose. `SoundEffect` reste dans
 // `audio.rs` si le besoin revient, derriere un reglage.
 use crate::audio::AudioEngine;
-use crate::emulator::Machine;
+use crate::emulator::{Edition, Machine};
 use crate::gui::{ActiveModal, GuiWidgets, ShellColor};
 use crate::hw_bridge::{FlashInspector, UartBridge};
 use crate::i18n::{I18n, Language};
 use crate::ui::{ConsolePanel, CpuPanel, DisasmPanel, LcdPanel, MemoryPanel};
+
+mod my_lab;
 
 /// Entete repliable du menu du clic droit, une seule section ouverte a la fois.
 ///
@@ -184,6 +186,9 @@ pub struct TamagotchiApp {
     /// Dernier mode applique a la fenetre, pour ne poser les commandes de
     /// viewport qu'au changement.
     mode_applique: Option<Mode>,
+    lab_wheel: std::collections::VecDeque<bool>,
+    lab_wheel_ready: u64,
+    lab_backup_status: Option<Result<String, String>>,
     pub machine: Machine,
     pub uart_bridge: UartBridge,
     pub audio: AudioEngine,
@@ -313,6 +318,9 @@ pub struct TamagotchiApp {
     pub emplacement_choisi: String,
     /// Nom saisi pour creer un emplacement.
     pub nouvel_emplacement: String,
+    saisie_horloge: String,
+    horloge_ouverte: bool,
+    erreur_horloge: Option<String>,
     /// Derniere recopie de la sauvegarde sur le disque. Le jeu ecrit sa flash
     /// souvent ; on espace les ecritures pour ne pas marteler le disque.
     pub derniere_ecriture: std::time::Instant,
@@ -382,6 +390,9 @@ impl TamagotchiApp {
         let mut app = Self {
             mode: Mode::Accueil,
             mode_applique: None,
+            lab_wheel: std::collections::VecDeque::new(),
+            lab_wheel_ready: 0,
+            lab_backup_status: None,
             machine,
             uart_bridge: UartBridge::default(),
             audio,
@@ -451,6 +462,9 @@ impl TamagotchiApp {
             emplacements: Vec::new(),
             emplacement_choisi: String::new(),
             nouvel_emplacement: String::new(),
+            saisie_horloge: String::new(),
+            horloge_ouverte: false,
+            erreur_horloge: None,
             derniere_ecriture: std::time::Instant::now(),
             angle_molette: 0.0,
             note_courante: 0.0,
@@ -464,12 +478,37 @@ impl TamagotchiApp {
             cycles_dus: 0.0,
             tray: None,
         };
-        // La console reprend ou elle en etait, comme un vrai boitier qu'on
-        // rallume : le dump et l'emplacement du dernier lancement sont rouverts
-        // sans rien demander.
-        app.reprendre_la_derniere_partie();
-        // L'icone de la zone de notification vient apres : son menu ne se
-        // reetiquette pas, il lui faut la langue une fois relue.
+        let (rom, port) = {
+            let mut arguments = std::env::args_os().skip(1);
+            let mut rom = None;
+            let mut port = None;
+            while let Some(argument) = arguments.next() {
+                match argument.to_str() {
+                    Some("--rom") => rom = arguments.next().map(std::path::PathBuf::from),
+                    Some("--uart-virtual") => port = Some("pty://".to_owned()),
+                    Some("--uart-port") => port = arguments.next().map(|p| p.to_string_lossy().into_owned()),
+                    _ => {}
+                }
+            }
+            (rom, port)
+        };
+        app.reprendre_la_derniere_partie(rom.is_none());
+        if let Some(path) = rom.as_ref() {
+            app.load_firmware(path.clone());
+            if app.machine.is_running {
+                app.mode = Mode::Jeu;
+            }
+        }
+        if let Some(port) = port {
+            if rom.is_none() {
+                app.mode = Mode::Inspection;
+                app.onglet = Onglet::Uart;
+            }
+            app.connect_uart(&port);
+            if app.uart_bridge.is_connected {
+                eprintln!("UART ready: {} (460800 8N1)", app.uart_bridge.port_name);
+            }
+        }
         app.tray = crate::tray::Tray::new(&cc.egui_ctx, &app.i18n).ok();
         app
     }
@@ -620,7 +659,7 @@ impl TamagotchiApp {
     ///
     /// Rien n'est signale quand il manque : c'est le cas d'un premier
     /// demarrage, ou d'un fichier deplace, et l'ecran de chargement suffit.
-    fn reprendre_la_derniere_partie(&mut self) {
+    fn reprendre_la_derniere_partie(&mut self, rouvrir_dump: bool) {
         let Some(partie) = crate::emulator::sauvegarde::lire_derniere_partie() else {
             return;
         };
@@ -641,6 +680,9 @@ impl TamagotchiApp {
         } else {
             Language::Fr
         });
+        if !rouvrir_dump {
+            return;
+        }
 
         let chemin = std::path::PathBuf::from(&partie.dump);
         if !chemin.is_file() {
@@ -700,9 +742,13 @@ impl TamagotchiApp {
         self.machine.console.clear();
         self.appuis.clear();
         self.phases_encodeur.clear();
+        self.lab_wheel.clear();
+        self.lab_wheel_ready = 0;
+        self.lab_backup_status = None;
         self.maintenus.clear();
         self.tenus_distants.clear();
         self.historique.vider();
+        let was_lab = self.machine.edition == Edition::MyLab;
         match self.machine.load_firmware_file(&path) {
             Ok(report) => {
                 self.load_path_input = nouveau_chemin;
@@ -748,6 +794,15 @@ impl TamagotchiApp {
                         crate::emulator::sauvegarde::EMPLACEMENT_PAR_DEFAUT.to_string()
                     });
                 self.ouvrir_emplacement(emplacement);
+                if was_lab || self.machine.edition == Edition::MyLab {
+                    self.mode_applique = None;
+                }
+                if self.machine.edition == Edition::MyLab {
+                    self.uart_bridge.refresh_ports();
+                    if self.mode == Mode::Accueil && report.bootable {
+                        self.mode = Mode::Jeu;
+                    }
+                }
                 // Le papier suit la console : il est relu a chaque changement.
                 self.papier_a_relire = true;
                 if a_chercher {
@@ -780,6 +835,94 @@ impl TamagotchiApp {
 }
 
 impl TamagotchiApp {
+    fn reglages_horloge(&mut self, ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new(self.i18n.choisir("Date et heure", "Date and time")).strong());
+        let current = self.machine.date_heure();
+        let Some(current) = current else {
+            ui.label(self.i18n.choisir(
+                "Chargez une partie pour regler l'horloge.",
+                "Load a game to set its clock.",
+            ));
+            return;
+        };
+        ui.label(current.format("%Y-%m-%d %H:%M:%S").to_string());
+        if self.saisie_horloge.is_empty() {
+            self.saisie_horloge = current.format("%Y-%m-%d %H:%M:%S").to_string();
+        }
+        if ui
+            .add(
+                egui::TextEdit::singleline(&mut self.saisie_horloge)
+                    .desired_width(180.0)
+                    .char_limit(19)
+                    .hint_text("YYYY-MM-DD HH:MM:SS"),
+            )
+            .changed()
+        {
+            self.erreur_horloge = None;
+        }
+        let parsed =
+            chrono::NaiveDateTime::parse_from_str(&self.saisie_horloge, "%Y-%m-%d %H:%M:%S");
+        let valid = parsed
+            .as_ref()
+            .is_ok_and(|date| (2025..=2099).contains(&chrono::Datelike::year(date)));
+        let mut wanted = None;
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    valid,
+                    egui::Button::new(self.i18n.choisir("Appliquer", "Apply")),
+                )
+                .clicked()
+            {
+                wanted = parsed.as_ref().ok().copied();
+            }
+            if ui
+                .button(self.i18n.choisir("Heure du PC", "Use PC time"))
+                .clicked()
+            {
+                wanted = Some(chrono::Local::now().naive_local());
+            }
+        });
+        if !valid {
+            ui.colored_label(egui::Color32::LIGHT_RED, "YYYY-MM-DD HH:MM:SS (2025–2099)");
+        }
+        if let Some(date) = wanted {
+            match self
+                .machine
+                .regler_date_heure(date)
+                .and_then(|()| self.machine.ecrire_sauvegarde())
+            {
+                Ok(()) => {
+                    self.erreur_horloge = None;
+                    self.saisie_horloge = date.format("%Y-%m-%d %H:%M:%S").to_string();
+                    self.status_msg = Some(
+                        self.i18n
+                            .choisir("Horloge mise a jour", "Clock updated")
+                            .to_owned(),
+                    );
+                }
+                Err(error) => self.erreur_horloge = Some(error),
+            }
+        }
+        if let Some(error) = &self.erreur_horloge {
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        }
+    }
+
+    fn dessiner_horloge(&mut self, ctx: &egui::Context) {
+        if !self.horloge_ouverte {
+            return;
+        }
+        let mut open = self.horloge_ouverte;
+        egui::Window::new(self.i18n.choisir("Date et heure", "Date and time"))
+            .id(egui::Id::new("horloge_console"))
+            .open(&mut open)
+            .resizable(false)
+            .show(ctx, |ui| {
+                self.reglages_horloge(ui);
+            });
+        self.horloge_ouverte = open;
+    }
     /// Duree d'une impulsion, en pas emules.
     ///
     /// Le SysTick est arme a 95999, soit une milliseconde a 96 MHz : cent
@@ -823,6 +966,11 @@ impl TamagotchiApp {
     /// par image de l'interface suffit : le firmware echantillonne l'encodeur
     /// dans son interruption de base de temps.
     fn tourner_molette(&mut self, sens: i32) {
+        if self.machine.edition == Edition::MyLab {
+            let crans = sens.unsigned_abs().min(24 - self.lab_wheel.len() as u32);
+            self.lab_wheel.extend((0..crans).map(|_| sens > 0));
+            return;
+        }
         const AVANT: [(bool, bool); 4] = [(false, true), (false, false), (true, false), (true, true)];
         let mut phases: Vec<(bool, bool)> = AVANT.to_vec();
         if sens < 0 {
@@ -833,12 +981,27 @@ impl TamagotchiApp {
         }
     }
 
+    fn pulse_lab_wheel(&mut self) {
+        const PULSE: u64 = 4_800_000;
+        let cycles = self.machine.cpu.cycles;
+        if cycles < self.lab_wheel_ready || !self.machine.is_running {
+            return;
+        }
+        if let Some(reverse) = self.lab_wheel.pop_front() {
+            self.presser_duree(Machine::BOUTON_A, PULSE);
+            if reverse {
+                self.presser_duree(Machine::BOUTON_C, PULSE);
+            }
+            self.lab_wheel_ready = cycles + 2 * PULSE;
+        }
+    }
+
     /// Toutes les broches de commande de la console.
     const COMMANDES: [u32; 4] = [
-        Machine::BOUTON_MOLETTE,
         Machine::BOUTON_A,
         Machine::BOUTON_C,
         Machine::BOUTON_B,
+        Machine::BOUTON_MOLETTE,
     ];
 
     /// Applique l'etat des entrees pour l'image en cours.
@@ -847,9 +1010,15 @@ impl TamagotchiApp {
     /// n'est pas ecoulee. Les deux se cumulent : relacher le pointeur pendant
     /// une impulsion ne coupe pas l'appui avant terme.
     fn appliquer_entrees(&mut self) {
+        let commandes = if self.machine.edition == Edition::MyLab {
+            &Self::COMMANDES[..3]
+        } else {
+            &Self::COMMANDES
+        };
         let reveil_demande = !self.appuis.is_empty()
             || !self.maintenus.is_empty()
-            || !self.phases_encodeur.is_empty();
+            || !self.phases_encodeur.is_empty()
+            || !self.lab_wheel.is_empty();
         if reveil_demande && self.machine.reveiller_par_broche() {
             // Le reset remet le compteur de cycles a zero. Les echeances des
             // impulsions appartenaient a l'ancien compteur et resteraient
@@ -857,8 +1026,9 @@ impl TamagotchiApp {
             self.appuis.clear();
             self.maintenus.clear();
             self.phases_encodeur.clear();
-            for broche in Self::COMMANDES {
-                self.machine.relacher(broche);
+            self.lab_wheel_ready = 0;
+            for &broche in commandes {
+                self.machine.relacher(self.machine.button_pin(broche));
             }
             self.machine.relacher(Machine::ENCODEUR_1);
             self.machine.relacher(Machine::ENCODEUR_2);
@@ -866,8 +1036,9 @@ impl TamagotchiApp {
         }
         let maintenant = self.machine.cpu.cycles;
         self.appuis.retain(|_, fin| *fin > maintenant);
-        for broche in Self::COMMANDES {
+        for &broche in commandes {
             let bas = self.maintenus.contains(&broche) || self.appuis.contains_key(&broche);
+            let broche = self.machine.button_pin(broche);
             if bas {
                 self.machine.appuyer(broche);
             } else {
@@ -2208,6 +2379,13 @@ impl TamagotchiApp {
         }
         self.mode_applique = Some(self.mode);
         self.retenir_la_partie();
+        if self.mode == Mode::Jeu && self.machine.edition == Edition::MyLab {
+            ctx.send_viewport_cmd(Cmd::Title("My Lab Tamagotchi".into()));
+            ctx.send_viewport_cmd(Cmd::Decorations(true));
+            ctx.send_viewport_cmd(Cmd::InnerSize(egui::vec2(610.0, 640.0)));
+            return;
+        }
+        ctx.send_viewport_cmd(Cmd::Title("Capybara".into()));
         match self.mode {
             Mode::Accueil => {
                 ctx.send_viewport_cmd(Cmd::Decorations(true));
@@ -2559,7 +2737,7 @@ impl TamagotchiApp {
             ui.add(
                 egui::TextEdit::singleline(&mut self.saisie_cle)
                     .desired_width(120.0)
-                    .hint_text("5AAF34FB"),
+                    .hint_text("xxxxxxxx"),
             );
             if ui.button(self.i18n.choisir("Enregistrer", "Save")).clicked() {
                 let saisie = self.saisie_cle.clone();
@@ -2730,6 +2908,11 @@ impl TamagotchiApp {
                     // large : un sous menu n'y tient pas a droite, egui le
                     // renvoie a gauche, et il recouvre le menu qui l'a ouvert.
                     ui.set_min_width(210.0);
+                    if ui.button(self.i18n.choisir("Date et heure…", "Date and time…")).clicked() {
+                        self.saisie_horloge.clear();
+                        self.horloge_ouverte = true;
+                        ui.close_menu();
+                    }
                     egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                         section(ui, &mut section_ouverte, 0, self.i18n.choisir("Partie", "Game"), |ui| {
                             if self.machine.empreinte.is_none() {
@@ -2780,6 +2963,12 @@ impl TamagotchiApp {
                         });
 
                         section(ui, &mut section_ouverte, 4, "UART", |ui| {
+                            #[cfg(unix)]
+                            if !self.uart_bridge.is_connected
+                                && ui.button(self.i18n.choisir("Creer un port virtuel", "Create virtual port")).clicked()
+                            {
+                                port_uart_voulu = Some("pty://".to_owned());
+                            }
                             if self.uart_bridge.available_ports.is_empty() {
                                 ui.label(
                                     egui::RichText::new(self.i18n.choisir("Aucun port COM detecte.", "No COM port detected.")).small(),
@@ -3006,7 +3195,7 @@ impl eframe::App for TamagotchiApp {
         // Un fond transparent que la carte refuse de composer devient un carre
         // noir. Mieux vaut alors une fenetre ordinaire qu'un trou : le reglage
         // permet de retomber dessus sans rien deviner.
-        if self.mode == Mode::Jeu && self.fond_transparent {
+        if self.mode == Mode::Jeu && self.fond_transparent && self.machine.edition != Edition::MyLab {
             [0.0, 0.0, 0.0, 0.0]
         } else {
             visuals.panel_fill.to_normalized_gamma_f32()
@@ -3124,11 +3313,15 @@ impl eframe::App for TamagotchiApp {
         // La console ne doit rien entendre pendant qu'un menu ou un champ de
         // saisie est ouvert : taper un nom de partie appuyait sur A et sur C,
         // et derouler le menu du clic droit faisait tourner la molette.
-        let mut interface_occupee = ctx.wants_keyboard_input()
+        let lab_view = self.mode == Mode::Jeu && self.machine.edition == Edition::MyLab;
+        // Le My Lab n'a pas de champ de saisie hors des dialogues. Un bouton
+        // de sa barre de commandes peut garder le focus apres une interaction.
+        let mut interface_occupee = !ctx.input(|i| i.focused)
             || self.saisie_sauvegarde.is_some()
             || self.suppression_demandee.is_some()
+            || self.horloge_ouverte
             || ctx.memory(|m| m.any_popup_open())
-            || ctx.is_pointer_over_area();
+            || (!lab_view && (ctx.wants_keyboard_input() || ctx.is_pointer_over_area()));
         if interface_occupee {
             // Les broches tenues sont relachees : sans cela un bouton reste
             // enfonce au moment ou le menu s'ouvre le resterait pour toujours.
@@ -3154,7 +3347,7 @@ impl eframe::App for TamagotchiApp {
             }
             interface_occupee = true;
         }
-        let key_f10 = !interface_occupee && ctx.input(|i| i.key_pressed(Key::F10));
+        let key_f10 = !lab_view && !interface_occupee && ctx.input(|i| i.key_pressed(Key::F10));
         // Fleche haut tourne vers la droite, fleche bas vers la gauche, comme
         // la molette de la console.
         let molette = if interface_occupee {
@@ -3171,16 +3364,30 @@ impl eframe::App for TamagotchiApp {
         // touches tenues ensemble donnent les combinaisons de la console :
         // molette maintenue plus B pour le menu special, A plus C pour la
         // remise a zero.
-        let touches = [
-            (Machine::BOUTON_A, crate::touches::Commande::BoutonA),
-            (Machine::BOUTON_B, crate::touches::Commande::BoutonB),
-            (Machine::BOUTON_C, crate::touches::Commande::BoutonC),
-            (Machine::BOUTON_MOLETTE, crate::touches::Commande::Molette),
-        ];
-        for (broche, commande) in touches {
-            let keys = self.touches.cles(commande);
-            if !interface_occupee && ctx.input(|i| keys.iter().any(|k| i.key_down(*k))) {
-                self.maintenir(broche);
+        if !interface_occupee {
+            if lab_view {
+                for (broche, touche) in my_lab::BUTTON_KEYS {
+                    let (tenue, pressee) = ctx.input(|i| (i.key_down(touche), i.key_pressed(touche)));
+                    if tenue {
+                        self.maintenir(broche);
+                    }
+                    if pressee {
+                        self.presser(broche);
+                    }
+                }
+            } else {
+                use crate::touches::Commande;
+                for (broche, commande) in [
+                    (Machine::BOUTON_A, Commande::BoutonA),
+                    (Machine::BOUTON_B, Commande::BoutonB),
+                    (Machine::BOUTON_C, Commande::BoutonC),
+                    (Machine::BOUTON_MOLETTE, Commande::Molette),
+                ] {
+                    let touches = self.touches.cles(commande);
+                    if ctx.input(|i| touches.iter().any(|&touche| i.key_down(touche))) {
+                        self.maintenir(broche);
+                    }
+                }
             }
         }
         if molette != 0 {
@@ -3269,6 +3476,9 @@ impl eframe::App for TamagotchiApp {
             self.maintenir(broche);
         }
 
+        if self.machine.edition == Edition::MyLab {
+            self.pulse_lab_wheel();
+        }
         self.appliquer_entrees();
         // Les octets deja arrives sont remis au controleur avant sa tranche
         // d'execution. Le port reste non bloquant, donc une liaison silencieuse
@@ -3331,6 +3541,9 @@ impl eframe::App for TamagotchiApp {
         }
         // Recopie sans attendre les octets que le firmware vient d'emettre.
         self.uart_bridge.poll_serial(&mut self.machine.periph.uart);
+        if self.uart_bridge.is_connected {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
         // La partie suit le jeu sur le disque : eteindre l'ordinateur ne coute
         // plus rien, la console retrouve son personnage au prochain lancement.
         self.tenir_la_sauvegarde();
@@ -3393,9 +3606,14 @@ impl eframe::App for TamagotchiApp {
         self.appliquer_le_mode(ctx);
         self.dessiner_la_saisie(ctx);
         self.dessiner_la_suppression(ctx);
+        self.dessiner_horloge(ctx);
         match self.mode {
             Mode::Accueil => {
                 self.dessiner_accueil(ctx);
+                return;
+            }
+            Mode::Jeu if self.machine.edition == Edition::MyLab => {
+                self.draw_my_lab(ctx);
                 return;
             }
             Mode::Jeu => {
@@ -3734,6 +3952,8 @@ impl eframe::App for TamagotchiApp {
 
                     if self.onglet == Onglet::Console {
                     ui.separator();
+
+                    ui.group(|ui| self.reglages_horloge(ui));
 
                     // Vitesse, son et serveur : tout ce qui sert a jouer, au
                     // meme endroit. Le son etait dans la barre du haut, loin de

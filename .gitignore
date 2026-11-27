@@ -1,4 +1,8 @@
 /target
+/.build-deps/
+/dist/
+/build.log
+/assets/paramix/
 
 # La cle de dechiffrement et les chemins personnels ne doivent jamais entrer
 # dans l'historique. Un git add -A suffit a les y remettre, et une reecriture
@@ -7,6 +11,9 @@
 
 # Les dumps et les instantanes n'ont rien a faire ici non plus.
 *.bin
+*.rom
+*.key
+*.sav
 *.tamastate
 *.tamasave
 

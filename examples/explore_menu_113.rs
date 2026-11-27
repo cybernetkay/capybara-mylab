@@ -15,7 +15,6 @@ fn tester_touche(nom: &str, broche: u32) {
     let snap_path = "C:\\Users\\infinition\\AppData\\Roaming\\TamagotchiParadise\\data\\sauvegardes\\Tamagotchi_Paradise_Water_MX25L12835F-bad089cd\\reprises\\20260829-003215.tamastate";
     let path = "C:\\Users\\infinition\\Downloads\\Tamagotchi_Paradise_Water_MX25L12835F.bin";
     let mut m = Machine::new();
-    m.device_key = Some(0x5AAF34FB);
     m.load_firmware_file(path).unwrap();
 
     let etat = Instantane::lire(std::path::Path::new(snap_path)).expect("lecture instantane");
